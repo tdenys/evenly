@@ -48,6 +48,9 @@ interface StoreState {
   partner: Profile | null;
   couple: Couple | null;
   envelopes: Envelope[];
+  // Compte cible de chaque enveloppe du mois chargé (FK vers accounts) — hors du type pur Envelope,
+  // même principe que PaydayActionRow ; clé = id d'enveloppe.
+  envelopeAccountIds: Record<string, string | null>;
   paydayActions: PaydayActionRow[];
   subscriptions: SubscriptionRow[];
   accounts: AccountRow[];
@@ -79,6 +82,7 @@ interface StoreState {
     enabled: boolean;
     fundedBy: 'A' | 'B' | 'both' | null;
     goal: EnvelopeGoal | null;
+    accountId: string | null;
     parentId: string | null;
     period: string;
   }) => Promise<void>;
@@ -92,6 +96,7 @@ interface StoreState {
       enabled: boolean;
       fundedBy: 'A' | 'B' | 'both' | null;
       goal: EnvelopeGoal | null;
+      accountId: string | null;
       period: string;
     }
   ) => Promise<void>;
@@ -176,6 +181,7 @@ export const useStore = create<StoreState>((set, get) => ({
   partner: null,
   couple: null,
   envelopes: [],
+  envelopeAccountIds: {},
   paydayActions: [],
   subscriptions: [],
   accounts: [],
@@ -353,7 +359,7 @@ export const useStore = create<StoreState>((set, get) => ({
 
     const { data, error } = await supabase
       .from('envelopes')
-      .select('id, parent_id, label, emoji, priority, allocation, enabled, funded_by, goal_target, goal_current')
+      .select('id, parent_id, label, emoji, priority, allocation, enabled, funded_by, goal_target, goal_current, account_id')
       .eq('couple_id', couple.id)
       .eq('period', period)
       .order('priority', { ascending: true });
@@ -371,7 +377,7 @@ export const useStore = create<StoreState>((set, get) => ({
         await seedEnvelopesFromPreviousPeriod(couple.id, period);
         const seeded = await supabase
           .from('envelopes')
-          .select('id, parent_id, label, emoji, priority, allocation, enabled, funded_by, goal_target, goal_current')
+          .select('id, parent_id, label, emoji, priority, allocation, enabled, funded_by, goal_target, goal_current, account_id')
           .eq('couple_id', couple.id)
           .eq('period', period)
           .order('priority', { ascending: true });
@@ -401,7 +407,10 @@ export const useStore = create<StoreState>((set, get) => ({
         children: build(row.id),
       }));
 
-    set({ envelopes: build(null) });
+    set({
+      envelopes: build(null),
+      envelopeAccountIds: Object.fromEntries(rows.map((row) => [row.id, row.account_id as string | null])),
+    });
 
     // Après un changement de mois, les liens Payday/Abonnements pointent encore vers les id de
     // l'ancien mois : on les rebranche sur les enveloppes du mois courant (voir CLAUDE.md).
@@ -428,6 +437,7 @@ export const useStore = create<StoreState>((set, get) => ({
         funded_by: input.fundedBy,
         goal_target: input.goal?.target ?? null,
         goal_current: input.goal?.current ?? null,
+        account_id: input.accountId,
         period: input.period,
       })
       .select('id')
@@ -454,6 +464,7 @@ export const useStore = create<StoreState>((set, get) => ({
         funded_by: input.fundedBy,
         goal_target: input.goal?.target ?? null,
         goal_current: input.goal?.current ?? null,
+        account_id: input.accountId,
       })
       .eq('id', id);
     if (error) throw error;
@@ -875,7 +886,7 @@ async function seedEnvelopesFromPreviousPeriod(coupleId: string, period: string)
 
   const { data: sourceRows, error: sourceError } = await supabase
     .from('envelopes')
-    .select('id, parent_id, label, emoji, priority, allocation, enabled, funded_by, goal_target, goal_current')
+    .select('id, parent_id, label, emoji, priority, allocation, enabled, funded_by, goal_target, goal_current, account_id')
     .eq('couple_id', coupleId)
     .eq('period', sourcePeriod)
     .order('priority', { ascending: true });
@@ -906,6 +917,7 @@ async function seedEnvelopesFromPreviousPeriod(coupleId: string, period: string)
           funded_by: row.funded_by,
           goal_target: row.goal_target,
           goal_current: row.goal_current,
+          account_id: row.account_id,
           period,
         })
         .select('id')

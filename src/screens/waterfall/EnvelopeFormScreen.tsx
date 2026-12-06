@@ -1,4 +1,4 @@
-import { useLayoutEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useState } from 'react';
 import { ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import type { RootStackParamList } from '@/navigation/RootNavigator';
@@ -28,6 +28,9 @@ export default function EnvelopeFormScreen({ route, navigation }: Props) {
   const createEnvelope = useStore((s) => s.createEnvelope);
   const updateEnvelope = useStore((s) => s.updateEnvelope);
   const deleteEnvelope = useStore((s) => s.deleteEnvelope);
+  const accounts = useStore((s) => s.accounts);
+  const loadAccounts = useStore((s) => s.loadAccounts);
+  const envelopeAccountIds = useStore((s) => s.envelopeAccountIds);
 
   const personLabels = coupleLabels(profile, partner);
 
@@ -63,10 +66,17 @@ export default function EnvelopeFormScreen({ route, navigation }: Props) {
   );
   const [enabled, setEnabled] = useState(existing?.enabled ?? true);
   const [fundedBy, setFundedBy] = useState<'A' | 'B' | 'both' | null>(existing?.fundedBy ?? null);
+  const [accountId, setAccountId] = useState<string | null>(
+    existing ? (envelopeAccountIds[existing.id] ?? null) : null
+  );
   const [goalEnabled, setGoalEnabled] = useState(existing?.goal !== null && existing?.goal !== undefined);
   const [goalTarget, setGoalTarget] = useState(existing?.goal ? String(existing.goal.target) : '');
   const [goalCurrent, setGoalCurrent] = useState(existing?.goal ? String(existing.goal.current) : '');
   const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    loadAccounts().catch((err) => notify('Erreur', errorMessage(err)));
+  }, [loadAccounts]);
 
   const handleSave = async () => {
     if (!label.trim()) {
@@ -89,6 +99,7 @@ export default function EnvelopeFormScreen({ route, navigation }: Props) {
         allocation,
         enabled,
         fundedBy,
+        accountId,
         goal: goalEnabled ? { target: targetValue, current: Number.isNaN(currentValue) ? 0 : currentValue } : null,
         period,
       };
@@ -140,7 +151,7 @@ export default function EnvelopeFormScreen({ route, navigation }: Props) {
         </TouchableOpacity>
       ),
     });
-  }, [navigation, existing, saving, label, emoji, priority, allocation, enabled, fundedBy, goalEnabled, goalTarget, goalCurrent]);
+  }, [navigation, existing, saving, label, emoji, priority, allocation, enabled, fundedBy, accountId, goalEnabled, goalTarget, goalCurrent]);
 
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
@@ -223,6 +234,20 @@ export default function EnvelopeFormScreen({ route, navigation }: Props) {
         </ChipRow>
       </SectionCard>
 
+      {/* Destination bancaire réelle de cet argent — alimente le récap des virements de l'onglet
+          Répartition (une action liée à l'enveloppe y atterrit par défaut). */}
+      <SectionCard label="Compte cible">
+        <ChipRow>
+          <Chip label="Aucun" selected={accountId === null} onPress={() => setAccountId(null)} />
+          {accounts.map((acc) => (
+            <Chip key={acc.id} label={acc.label} selected={accountId === acc.id} onPress={() => setAccountId(acc.id)} />
+          ))}
+        </ChipRow>
+        {accounts.length === 0 && (
+          <Text style={styles.accountHint}>Aucun compte configuré — ajoute-en un depuis Paramètres.</Text>
+        )}
+      </SectionCard>
+
       {existing && <Button title="Supprimer l'enveloppe" variant="text-danger" onPress={handleDelete} />}
     </ScrollView>
   );
@@ -231,6 +256,7 @@ export default function EnvelopeFormScreen({ route, navigation }: Props) {
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: colors.bg },
   content: { padding: 16, gap: 14, paddingBottom: 48 },
+  accountHint: { fontFamily: fonts.medium, fontSize: 12, color: ink(0.5) },
   headerAction: { fontFamily: fonts.semiBold, fontSize: 14.5, color: ink(0.55), paddingHorizontal: 4 },
   headerActionPrimary: { color: colors.primary, fontFamily: fonts.bold },
   headerActionDisabled: { opacity: 0.5 },

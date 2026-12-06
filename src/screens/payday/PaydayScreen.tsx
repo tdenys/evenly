@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Platform, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
-import { Bell, CheckCircle2, ChevronDown, ChevronUp, Circle, Pencil, TriangleAlert } from 'lucide-react-native';
+import { ArrowRight, Bell, CheckCircle2, ChevronDown, ChevronUp, Circle, Landmark, Pencil, TriangleAlert } from 'lucide-react-native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import type { BottomTabScreenProps } from '@react-navigation/bottom-tabs';
 import type { CompositeScreenProps } from '@react-navigation/native';
@@ -10,6 +10,7 @@ import { useStore } from '@/store/useStore';
 import { round2, runPayday } from '@/core/payday/engine';
 import type { ManualPaydayAmount, PaydayAction, PaydayAmount } from '@/core/payday/types';
 import { resolveOwnerActions } from '@/core/payday/fromEnvelope';
+import { buildTransferPlan } from '@/core/payday/transfers';
 import { describeReminderBody } from '@/core/payday/reminderMessage';
 import { runWaterfall } from '@/core/waterfall/engine';
 import { coupleIncome, incomeShare } from '@/lib/couple';
@@ -65,6 +66,7 @@ export default function PaydayScreen({ navigation }: Props) {
   const envelopes = useStore((s) => s.envelopes);
   const paydayActions = useStore((s) => s.paydayActions);
   const accounts = useStore((s) => s.accounts);
+  const envelopeAccountIds = useStore((s) => s.envelopeAccountIds);
   const paydayChecks = useStore((s) => s.paydayChecks);
   const loadEnvelopes = useStore((s) => s.loadEnvelopes);
   const loadPaydayActions = useStore((s) => s.loadPaydayActions);
@@ -342,6 +344,26 @@ export default function PaydayScreen({ navigation }: Props) {
     summary = { text: `${formatAmountWithPct(result.remainder, salary)} non alloué`, isOverflow: false };
   }
 
+  // Récap des virements : 100% du salaire de la personne affichée, ventilé par compte. Le compte
+  // d'une action est le sien, sinon celui de l'enveloppe liée (compte cible) — un compte supprimé
+  // entre-temps compte comme "aucun".
+  const ownerName =
+    effectiveOwnerId === partner?.id ? (partner?.displayName ?? 'Partenaire') : (profile?.displayName ?? 'Toi');
+  const salaryAccountId =
+    (effectiveOwnerId === partner?.id ? partner?.salaryAccountId : profile?.salaryAccountId) ?? null;
+  const accountLabelOf = (id: string | null) => accounts.find((a) => a.id === id)?.label ?? null;
+  const transferPlan = useMemo(() => {
+    const knownAccount = (id: string | null) => (id && accounts.some((a) => a.id === id) ? id : null);
+    const inputs = viewedResolved.map(({ action, envelope, resolvedAmount }) => ({
+      actionId: action.id,
+      label: action.label,
+      amount: result.actionResults.find((r) => r.actionId === action.id)?.amount ?? 0,
+      accountId: knownAccount(action.accountId ?? (envelope ? (envelopeAccountIds[envelope.id] ?? null) : null)),
+      isRemainder: resolvedAmount.type === 'remainder',
+    }));
+    return buildTransferPlan(knownAccount(salaryAccountId), inputs, result.remainder);
+  }, [viewedResolved, result, accounts, envelopeAccountIds, salaryAccountId]);
+
   const handleToggleCheck = (actionId: string) => {
     togglePaydayCheck(actionId).catch((err) => notify('Erreur', errorMessage(err)));
   };
@@ -389,6 +411,51 @@ export default function PaydayScreen({ navigation }: Props) {
             },
           ]}
         />
+      )}
+
+      {salary > 0 && displayActions.length > 0 && (
+        <View style={styles.recapCard}>
+          <View style={styles.recapHeader}>
+            <Landmark size={15} color={colors.primary} />
+            <Text style={styles.recapTitle}>Récap des virements</Text>
+            <Text style={styles.recapTotal}>{formatAmount(transferPlan.total)}</Text>
+          </View>
+          {accountLabelOf(salaryAccountId) === null && (
+            <Text style={styles.recapHint}>
+              Compte de versement du salaire non renseigné — choisis-le dans Paramètres pour distinguer ce
+              qui reste sur place de ce qui part.
+            </Text>
+          )}
+          {transferPlan.lines.map((line) => {
+            const account = accountLabelOf(line.accountId);
+            const amountText = formatAmount(line.amount);
+            const text =
+              line.kind === 'keep'
+                ? `${ownerName} garde ${amountText} sur ${account}`
+                : line.kind === 'transfer'
+                  ? line.isRemainder
+                    ? `${ownerName} verse tout le reste (${amountText}) sur ${account}`
+                    : `${ownerName} vire ${amountText} vers ${account}`
+                  : `${amountText} sans compte cible`;
+            return (
+              <View key={`${line.kind}-${line.accountId}`} style={styles.recapRow}>
+                <ArrowRight size={14} color={line.kind === 'no_account' ? colors.warning : ink(0.4)} />
+                <View style={styles.recapRowText}>
+                  <Text style={line.kind === 'no_account' ? styles.recapLineWarn : styles.recapLine}>{text}</Text>
+                  <Text style={styles.recapLabels} numberOfLines={2}>
+                    {line.labels.join(' · ')}
+                  </Text>
+                </View>
+              </View>
+            );
+          })}
+          {transferPlan.unallocated > 0.01 && (
+            <View style={styles.recapRow}>
+              <TriangleAlert size={14} color={colors.warning} />
+              <Text style={styles.recapLineWarn}>{formatAmount(transferPlan.unallocated)} non réparti</Text>
+            </View>
+          )}
+        </View>
       )}
 
       {Platform.OS !== 'web' && (
@@ -530,6 +597,16 @@ const styles = StyleSheet.create({
   pillSelected: { backgroundColor: colors.primary },
   pillText: { fontFamily: fonts.semiBold, fontSize: 12.5, color: ink(0.55) },
   pillTextSelected: { color: '#fff', fontFamily: fonts.bold },
+  recapCard: { borderRadius: 14, backgroundColor: colors.section, padding: 14, gap: 10 },
+  recapHeader: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  recapTitle: { flex: 1, fontFamily: fonts.bold, fontSize: 13.5, color: colors.ink },
+  recapTotal: { fontFamily: fonts.semiBold, fontSize: 12.5, color: ink(0.55) },
+  recapHint: { fontFamily: fonts.medium, fontSize: 11.5, color: ink(0.55) },
+  recapRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
+  recapRowText: { flex: 1 },
+  recapLine: { fontFamily: fonts.semiBold, fontSize: 13, color: colors.ink },
+  recapLineWarn: { fontFamily: fonts.semiBold, fontSize: 13, color: colors.warning },
+  recapLabels: { fontFamily: fonts.medium, fontSize: 11, color: ink(0.5), marginTop: 1 },
   // Repliée par défaut (juste un résumé + chevron) — la config du jour de versement se consulte
   // rarement, elle ne doit pas peser visuellement au milieu de l'écran comme avant.
   dayCard: { borderRadius: 14, backgroundColor: colors.section },
