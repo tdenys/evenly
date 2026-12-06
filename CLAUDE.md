@@ -316,50 +316,35 @@ contre le montant réel.
 
 ---
 
-## Le Payday Flow (dispatch de salaire)
+## Le Payday Flow (récap des virements)
 
-À chaque salaire reçu, l'app génère un plan d'action personnalisé pour chaque partenaire
-(onglet "Répartition"). Une action peut aussi être une **référence vivante** vers une enveloppe
-(`amount.type === 'envelope'`) — son montant est alors toujours recalculé depuis le Waterfall
-courant, jamais figé (voir `src/core/payday/fromEnvelope.ts` et `syncPaydayActionsForEnvelope`
-dans le store, qui crée/supprime ces actions automatiquement quand `fundedBy` change sur une
-enveloppe).
+L'onglet "Répartition" affiche, pour chaque partenaire, un **récap des virements** qui ventile
+100% de son salaire par compte bancaire, calculé **directement depuis les montants du Waterfall**
+(jamais recalculés : les chiffres de Budget et de Répartition sont les mêmes). Voir
+`src/core/payday/ownerPlan.ts` (pont waterfall→payday, `buildOwnerPlan`) et `transfers.ts`
+(`buildTransferPlan`, regroupement par compte), exposés à l'UI par `src/lib/useOwnerPlans.ts`.
 
 ```
-Salaire de Laura = 2 500€
-
-① Garde sur toi (Plaisir perso)    650€   [fixed]
-② Vire Voyage                       250€   [percent_salary: 10%]
-③ Vire Besoins                      800€   [fixed]
-④ Vire PEA                          400€   [percent_remaining: 50%]
-⑤ Épargne perso                     400€   [remainder]
+Titouan garde 600 € sur Compte A            (compte = compte de versement du salaire)
+Titouan vire 500 € vers Compte B
+Titouan verse tout le reste (1 800 €) sur Compte Commun   (enveloppe "100% du reste")
 ```
 
-Types de montant manipulables à la main dans le formulaire (`ManualPaydayAmount`) :
-
-```typescript
-type ManualPaydayAmount =
-  | { type: "fixed"; value: number }
-  | { type: "percent_salary"; pct: number }
-  | { type: "percent_remaining"; pct: number }
-  | { type: "remainder" }
-```
-
-**Important** : les montants sont modifiables à la main au moment du dispatch (ponctuel, sans
-changer la règle permanente, via `overrides` dans `runPayday`). Couvre les mois atypiques
-(prime, etc.).
-
-Chaque action peut aussi être rattachée à un **Compte** (`accountId`, nullable) — la destination
-bancaire réelle du virement (ex: "Compte commun Fortuneo"), paramétrable par l'utilisateur depuis
-Paramètres (`src/core/accounts/`). Suppression d'un compte = `on delete set null` côté DB,
-l'action survit et repasse à "Aucun".
-
-**Checklist de virement mensuelle** : chaque action peut être cochée/décochée pour le mois
-courant (table `payday_checks`, modélisée par la présence/absence de la ligne — jamais un
-`update` — voir la policy RLS dans `supabase/migration.sql`). Scope volontairement limité au mois
-en cours (pas d'historique du Payday par mois, voir "Hors scope"). Le rappel local de jour de
-versement (`src/lib/notifications.ts`) énumère les virements encore décochés dans son corps de
-notification.
+Règles :
+- **L'argent ne bouge qu'au niveau des feuilles** (enveloppes sans enfants). Un dossier
+  (enveloppe avec sous-enveloppes) ne fait que plafonner ses enfants : son `fundedBy` et son
+  objectif sont ignorés, son compte cible sert seulement de valeur par défaut aux enfants sans compte.
+- Part d'une feuille pour une personne : 100% si `fundedBy` = elle, sa part des revenus si
+  `'both'`, 0 sinon. Les feuilles sans `fundedBy` sont signalées ("sans Financée par"), pas comptées.
+- Compte de destination : `envelopes.account_id` (hors du type pur `Envelope`, porté par
+  `envelopeAccountIds` dans le store). Ce qui n'est attribué à rien reste sur le compte de
+  versement du salaire (`profiles.salary_account_id`) ; sans compte de versement, "non réparti".
+- **Virements manuels** (`payday_actions` de type fixed/percent_salary/percent_remaining/remainder,
+  avec leur `account_id`) s'ajoutent au récap, section repliée. Les anciennes actions
+  `amount.type === 'envelope'` ne sont plus lues ni créées (plus de `syncPaydayActionsForEnvelope`).
+- **Checklist** : une coche par ligne "virer vers" (personne + compte) pour le mois courant, table
+  `transfer_checks` (présence/absence de la ligne, jamais un update). L'ancienne `payday_checks`
+  n'est plus lue. Le rappel local énumère les virements encore décochés.
 
 ---
 

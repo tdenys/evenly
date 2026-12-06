@@ -11,6 +11,7 @@ import { findEnvelopesWithGoal } from '@/core/waterfall/tree';
 import { isGoalReached } from '@/core/waterfall/engine';
 import type { Envelope } from '@/core/waterfall/types';
 import { currentPeriod, formatAmount, formatPct } from '@/lib/format';
+import { useOwnerPlans } from '@/lib/useOwnerPlans';
 import { errorMessage, notify } from '@/lib/alert';
 import { colors, ink } from '@/theme/colors';
 import { fonts } from '@/theme/typography';
@@ -34,11 +35,10 @@ function closestGoal(envelopes: Envelope[]): Envelope | null {
 
 export default function HomeScreen({ navigation }: Props) {
   const envelopes = useStore((s) => s.envelopes);
-  const paydayActions = useStore((s) => s.paydayActions);
-  const paydayChecks = useStore((s) => s.paydayChecks);
+  const transferChecks = useStore((s) => s.transferChecks);
   const loadEnvelopes = useStore((s) => s.loadEnvelopes);
   const loadPaydayActions = useStore((s) => s.loadPaydayActions);
-  const loadPaydayChecks = useStore((s) => s.loadPaydayChecks);
+  const loadTransferChecks = useStore((s) => s.loadTransferChecks);
   const refresh = useStore((s) => s.refresh);
   const [loading, setLoading] = useState(true);
 
@@ -47,18 +47,26 @@ export default function HomeScreen({ navigation }: Props) {
   useFocusEffect(
     useCallback(() => {
       setLoading(true);
-      Promise.all([loadEnvelopes(currentPeriod()), loadPaydayActions(), loadPaydayChecks(), refresh()])
+      Promise.all([loadEnvelopes(currentPeriod()), loadPaydayActions(), loadTransferChecks(), refresh()])
         .catch((err) => notify('Erreur', errorMessage(err)))
         .finally(() => setLoading(false));
-    }, [loadEnvelopes, loadPaydayActions, loadPaydayChecks, refresh])
+    }, [loadEnvelopes, loadPaydayActions, loadTransferChecks, refresh])
   );
 
-  const actionIds = useMemo(() => new Set(paydayActions.map((a) => a.id)), [paydayActions]);
-  const doneCount = useMemo(
-    () => paydayChecks.filter((c) => actionIds.has(c.actionId)).length,
-    [paydayChecks, actionIds]
-  );
-  const totalActions = paydayActions.length;
+  // Une ligne "virer vers un compte" du récap de Répartition = un virement à faire.
+  const plans = useOwnerPlans();
+  const { doneCount, totalActions } = useMemo(() => {
+    let done = 0;
+    let total = 0;
+    for (const [ownerId, plan] of Object.entries(plans)) {
+      for (const line of plan.lines) {
+        if (line.kind !== 'transfer' || line.accountId === null) continue;
+        total += 1;
+        if (transferChecks.some((c) => c.ownerId === ownerId && c.accountId === line.accountId)) done += 1;
+      }
+    }
+    return { doneCount: done, totalActions: total };
+  }, [plans, transferChecks]);
 
   const rootGoals = useMemo(() => envelopes.filter((e) => e.goal !== null), [envelopes]);
   const banner = useMemo(() => closestGoal(envelopes), [envelopes]);
