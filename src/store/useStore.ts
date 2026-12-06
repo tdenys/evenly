@@ -371,6 +371,13 @@ export const useStore = create<StoreState>((set, get) => ({
       }));
 
     set({ envelopes: build(null) });
+
+    // Après un changement de mois, les liens Payday/Abonnements pointent encore vers les id de
+    // l'ancien mois : on les rebranche sur les enveloppes du mois courant (voir CLAUDE.md).
+    if (period === currentPeriod() && rows.length > 0) {
+      const relinked = await relinkOrphanedEnvelopeRefs(couple.id, rows);
+      if (relinked) await Promise.all([get().loadPaydayActions(), get().loadSubscriptions()]);
+    }
   },
 
   createEnvelope: async (input) => {
@@ -863,6 +870,84 @@ async function seedEnvelopesFromPreviousPeriod(coupleId: string, period: string)
   };
 
   await insertLevel(null, null);
+}
+
+// Rebranche les actions Payday (amount.envelopeId) et abonnements (envelope_id) dont l'enveloppe
+// cible n'appartient pas au mois courant : retrouve l'ancienne enveloppe par son id, puis la
+// correspondante du mois courant (même libellé + emoji, même libellé de parent). Sans
+// correspondance, le lien reste inchangé. Retourne true si au moins une ligne a été mise à jour.
+async function relinkOrphanedEnvelopeRefs(
+  coupleId: string,
+  currentRows: { id: string; parent_id: string | null; label: string; emoji: string }[]
+): Promise<boolean> {
+  const currentIds = new Set(currentRows.map((r) => r.id));
+  const parentLabel = (row: { parent_id: string | null }, pool: typeof currentRows) =>
+    row.parent_id ? (pool.find((r) => r.id === row.parent_id)?.label ?? null) : null;
+
+  const [actionsRes, subsRes] = await Promise.all([
+    supabase.from('payday_actions').select('id, amount').eq('couple_id', coupleId),
+    supabase.from('subscriptions').select('id, envelope_id').eq('couple_id', coupleId),
+  ]);
+  if (actionsRes.error) throw actionsRes.error;
+  if (subsRes.error) throw subsRes.error;
+
+  const orphanActions = (actionsRes.data ?? []).filter((a) => {
+    const amount = a.amount as PaydayAmount;
+    return amount.type === 'envelope' && !currentIds.has(amount.envelopeId);
+  });
+  const orphanSubs = (subsRes.data ?? []).filter((s) => s.envelope_id && !currentIds.has(s.envelope_id));
+
+  const oldIds = [
+    ...new Set([
+      ...orphanActions.map((a) => (a.amount as { envelopeId: string }).envelopeId),
+      ...orphanSubs.map((s) => s.envelope_id as string),
+    ]),
+  ];
+  if (oldIds.length === 0) return false;
+
+  // Les anciennes lignes + leurs parents (pour comparer le libellé du parent).
+  const { data: oldRows, error: oldError } = await supabase
+    .from('envelopes')
+    .select('id, parent_id, label, emoji')
+    .eq('couple_id', coupleId)
+    .in('id', oldIds);
+  if (oldError) throw oldError;
+  const parentIds = [...new Set((oldRows ?? []).map((r) => r.parent_id).filter((p): p is string => !!p))];
+  const { data: oldParents, error: parentError } = parentIds.length
+    ? await supabase.from('envelopes').select('id, parent_id, label, emoji').in('id', parentIds)
+    : { data: [], error: null };
+  if (parentError) throw parentError;
+  const oldPool = [...(oldRows ?? []), ...(oldParents ?? [])];
+
+  const idMap = new Map<string, string>();
+  for (const old of oldRows ?? []) {
+    const wantedParent = parentLabel(old, oldPool);
+    const match = currentRows.find(
+      (c) => c.label === old.label && c.emoji === old.emoji && parentLabel(c, currentRows) === wantedParent
+    );
+    if (match) idMap.set(old.id, match.id);
+  }
+  if (idMap.size === 0) return false;
+
+  const updates = [
+    ...orphanActions
+      .filter((a) => idMap.has((a.amount as { envelopeId: string }).envelopeId))
+      .map((a) =>
+        supabase
+          .from('payday_actions')
+          .update({ amount: { type: 'envelope', envelopeId: idMap.get((a.amount as { envelopeId: string }).envelopeId) } })
+          .eq('id', a.id)
+      ),
+    ...orphanSubs
+      .filter((s) => idMap.has(s.envelope_id as string))
+      .map((s) =>
+        supabase.from('subscriptions').update({ envelope_id: idMap.get(s.envelope_id as string) }).eq('id', s.id)
+      ),
+  ];
+  const results = await Promise.all(updates);
+  const failed = results.find((r) => r.error);
+  if (failed?.error) throw failed.error;
+  return updates.length > 0;
 }
 
 async function syncPaydayActionsForEnvelope(

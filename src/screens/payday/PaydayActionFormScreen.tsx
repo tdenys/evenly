@@ -171,10 +171,12 @@ export default function PaydayActionFormScreen({ route, navigation }: Props) {
         )}
       </SectionCard>
 
-      {existing && !isLinked && (
+      {/* Une action liée à une enveloppe introuvable est orpheline : sans cette sortie, elle ne
+          pourrait jamais être retirée (le lien ne peut plus être défait depuis l'enveloppe). */}
+      {existing && (!isLinked || !linkedEnvelope) && (
         <Button title="Supprimer l'action" variant="text-danger" onPress={handleDelete} />
       )}
-      {existing && isLinked && (
+      {existing && isLinked && linkedEnvelope && (
         <Text style={styles.linkedDeleteHint}>
           Pour retirer cette action, repasse "Financée par" à "Aucun" sur l'enveloppe correspondante.
         </Text>
