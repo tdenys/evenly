@@ -36,6 +36,7 @@ export default function EnvelopeFormScreen({ route, navigation }: Props) {
 
   const { envelopeId, parentId, period } = route.params;
   const existing = envelopeId ? findEnvelope(envelopes, envelopeId) : undefined;
+  const isFolder = (existing?.children.length ?? 0) > 0;
   // Priorité par défaut calculée parmi les enveloppes sœurs (enfants du même parent, ou
   // enveloppes racines si parentId est absent) — pas parmi toutes les enveloppes de l'arbre —
   // et en excluant l'enveloppe en cours d'édition elle-même.
@@ -187,6 +188,9 @@ export default function EnvelopeFormScreen({ route, navigation }: Props) {
         <AmountEditor value={allocation} onChange={setAllocation} personLabels={personLabels} />
       </SectionCard>
 
+      {/* Un dossier (enveloppe avec sous-enveloppes) ne fait que plafonner ses enfants : objectif et
+          financeur se règlent sur les enveloppes qu'il contient. */}
+      {!isFolder && (
       <SectionCard label="Objectif">
         <View style={styles.fieldRow}>
           <Text style={styles.fieldLabel}>Objectif actif</Text>
@@ -213,7 +217,9 @@ export default function EnvelopeFormScreen({ route, navigation }: Props) {
           </>
         )}
       </SectionCard>
+      )}
 
+      {!isFolder && (
       <SectionCard label="Financée par">
         <ChipRow>
           {(
@@ -233,10 +239,11 @@ export default function EnvelopeFormScreen({ route, navigation }: Props) {
           ))}
         </ChipRow>
       </SectionCard>
+      )}
 
       {/* Destination bancaire réelle de cet argent — alimente le récap des virements de l'onglet
-          Répartition (une action liée à l'enveloppe y atterrit par défaut). */}
-      <SectionCard label="Compte cible">
+          Répartition. Sur un dossier : compte par défaut des enveloppes qu'il contient. */}
+      <SectionCard label={isFolder ? 'Compte par défaut des enveloppes' : 'Compte cible'}>
         <ChipRow>
           <Chip label="Aucun" selected={accountId === null} onPress={() => setAccountId(null)} />
           {accounts.map((acc) => (

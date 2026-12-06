@@ -1,21 +1,27 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Platform, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
-import { ArrowRight, Bell, CheckCircle2, ChevronDown, ChevronUp, Circle, Landmark, Pencil, TriangleAlert } from 'lucide-react-native';
+import { Platform, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import {
+  ArrowRight,
+  Bell,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Circle,
+  Landmark,
+  Pencil,
+  TriangleAlert,
+} from 'lucide-react-native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import type { BottomTabScreenProps } from '@react-navigation/bottom-tabs';
 import type { CompositeScreenProps } from '@react-navigation/native';
 import { useFocusEffect } from '@react-navigation/native';
 import type { MainTabParamList, RootStackParamList } from '@/navigation/RootNavigator';
 import { useStore } from '@/store/useStore';
-import { round2, runPayday } from '@/core/payday/engine';
-import type { ManualPaydayAmount, PaydayAction, PaydayAmount } from '@/core/payday/types';
-import { resolveOwnerActions } from '@/core/payday/fromEnvelope';
-import { buildTransferPlan } from '@/core/payday/transfers';
+import type { ManualPaydayAmount, PaydayAmount } from '@/core/payday/types';
 import { describeReminderBody } from '@/core/payday/reminderMessage';
-import { runWaterfall } from '@/core/waterfall/engine';
-import { coupleIncome, incomeShare } from '@/lib/couple';
-import { currentPeriod, formatAmount, formatAmountWithPct } from '@/lib/format';
+import { currentPeriod, formatAmount } from '@/lib/format';
 import { errorMessage, notify } from '@/lib/alert';
+import { useOwnerPlans } from '@/lib/useOwnerPlans';
 import {
   cancelPaydayReminder,
   getNotificationPermissionGranted,
@@ -35,68 +41,54 @@ type Props = CompositeScreenProps<
   NativeStackScreenProps<RootStackParamList>
 >;
 
-function describeManualAmount(amount: ManualPaydayAmount): string {
-  switch (amount.type) {
+function describeManualAmount(amount: PaydayAmount): string {
+  const manual = amount as ManualPaydayAmount;
+  switch (manual.type) {
     case 'fixed':
-      return `${amount.value} € fixe`;
+      return `${manual.value} € fixe`;
     case 'percent_salary':
-      return `${amount.pct}% du salaire`;
+      return `${manual.pct}% du salaire`;
     case 'percent_remaining':
-      return `${amount.pct}% du reste`;
+      return `${manual.pct}% du reste`;
     case 'remainder':
       return 'Le reste';
+    default:
+      return '';
   }
-}
-
-interface DisplayAction {
-  id: string;
-  ownerId: string;
-  label: string;
-  description: string; // note libre saisie par l'utilisateur (peut être vide)
-  amountDescription: string; // texte auto-généré à partir du type de montant
-  accountLabel: string | null;
-  priority: number;
-  isLinked: boolean;
-  runtimeAmount: PaydayAmount; // ce qui est réellement passé à runPayday (résolu si lié)
 }
 
 export default function PaydayScreen({ navigation }: Props) {
   const profile = useStore((s) => s.profile);
   const partner = useStore((s) => s.partner);
-  const envelopes = useStore((s) => s.envelopes);
   const paydayActions = useStore((s) => s.paydayActions);
   const accounts = useStore((s) => s.accounts);
-  const envelopeAccountIds = useStore((s) => s.envelopeAccountIds);
-  const paydayChecks = useStore((s) => s.paydayChecks);
+  const transferChecks = useStore((s) => s.transferChecks);
   const loadEnvelopes = useStore((s) => s.loadEnvelopes);
   const loadPaydayActions = useStore((s) => s.loadPaydayActions);
   const loadAccounts = useStore((s) => s.loadAccounts);
-  const loadPaydayChecks = useStore((s) => s.loadPaydayChecks);
-  const togglePaydayCheck = useStore((s) => s.togglePaydayCheck);
+  const loadTransferChecks = useStore((s) => s.loadTransferChecks);
+  const toggleTransferCheck = useStore((s) => s.toggleTransferCheck);
   const refresh = useStore((s) => s.refresh);
   const [loading, setLoading] = useState(true);
   const [viewedOwnerId, setViewedOwnerId] = useState<string | null>(null);
-  // Ajustements ponctuels pour ce dispatch uniquement (jamais persistés) — voir CLAUDE.md :
-  // les montants sont modifiables à la main sans changer la règle permanente. N'existe pas pour
-  // les actions liées à une enveloppe (montant en lecture seule, dérivé de Waterfall).
-  const [overrides, setOverrides] = useState<Record<string, string>>({});
+  const [manualExpanded, setManualExpanded] = useState(false);
   const [paydayDayText, setPaydayDayText] = useState('');
   const [savingDay, setSavingDay] = useState(false);
   const [dayFieldExpanded, setDayFieldExpanded] = useState(false);
   const updateMyPaydayDay = useStore((s) => s.updateMyPaydayDay);
   const updatePartnerPaydayDay = useStore((s) => s.updatePartnerPaydayDay);
+  const plans = useOwnerPlans();
 
   useFocusEffect(
     useCallback(() => {
       setLoading(true);
-      Promise.all([loadEnvelopes(currentPeriod()), loadPaydayActions(), loadAccounts(), loadPaydayChecks(), refresh()])
+      Promise.all([loadEnvelopes(currentPeriod()), loadPaydayActions(), loadAccounts(), loadTransferChecks(), refresh()])
         .catch((err) => notify('Erreur', errorMessage(err)))
         .finally(() => setLoading(false));
-    }, [loadEnvelopes, loadPaydayActions, loadAccounts, loadPaydayChecks, refresh])
+    }, [loadEnvelopes, loadPaydayActions, loadAccounts, loadTransferChecks, refresh])
   );
 
   const effectiveOwnerId = viewedOwnerId ?? profile?.id ?? null;
-  const viewedNetIncome = effectiveOwnerId === partner?.id ? (partner?.netIncome ?? 0) : (profile?.netIncome ?? 0);
   const viewedPaydayDay = effectiveOwnerId === partner?.id ? (partner?.paydayDay ?? null) : (profile?.paydayDay ?? null);
   const partnerLabel = partner?.displayName ?? 'ton/ta partenaire';
 
@@ -112,6 +104,42 @@ export default function PaydayScreen({ navigation }: Props) {
   const handleToggleReminder = (enabled: boolean) => {
     setPaydayDayText(enabled ? String(dayValue) : '');
   };
+
+  const accountLabelOf = (id: string | null) => accounts.find((a) => a.id === id)?.label ?? null;
+  const isChecked = (ownerId: string, accountId: string | null) =>
+    accountId !== null && transferChecks.some((c) => c.ownerId === ownerId && c.accountId === accountId);
+
+  // Seules les lignes "virer vers" sont à cocher — "garder sur" ne demande aucune action.
+  const transferLinesOf = (ownerId: string) =>
+    (plans[ownerId]?.lines ?? []).filter((l) => l.kind === 'transfer' && l.accountId !== null);
+  const doneCountOf = (ownerId: string) =>
+    transferLinesOf(ownerId).filter((l) => isChecked(ownerId, l.accountId)).length;
+
+  const myId = profile?.id ?? null;
+  const partnerId = partner?.id ?? null;
+  const myTotal = myId ? transferLinesOf(myId).length : 0;
+  const partnerTotal = partnerId ? transferLinesOf(partnerId).length : 0;
+  const myDone = myId ? doneCountOf(myId) : 0;
+  const partnerDone = partnerId ? doneCountOf(partnerId) : 0;
+  const totalAll = myTotal + partnerTotal;
+  const doneAll = myDone + partnerDone;
+  const bannerAmount = totalAll > 0 ? `${doneAll}/${totalAll} effectués${doneAll === totalAll ? ' ✓' : ''}` : '—';
+
+  // Rappel local : toujours MES virements restants, même si je regarde le salaire de l'autre.
+  const myPendingTransfers = useMemo(
+    () =>
+      (myId ? (plans[myId]?.lines ?? []) : [])
+        .filter(
+          (l) =>
+            l.kind === 'transfer' && !transferChecks.some((c) => c.ownerId === myId && c.accountId === l.accountId)
+        )
+        .map((l) => ({
+          label: `Vers ${accounts.find((a) => a.id === l.accountId)?.label ?? 'compte'}`,
+          formattedAmount: formatAmount(l.amount),
+        })),
+    [plans, myId, transferChecks, accounts]
+  );
+  const myReminderBody = useMemo(() => describeReminderBody(myPendingTransfers), [myPendingTransfers]);
 
   const handleSavePaydayDay = async () => {
     const trimmed = paydayDayText.trim();
@@ -139,7 +167,7 @@ export default function PaydayScreen({ navigation }: Props) {
       } else {
         // Impossible de programmer/demander la permission sur l'appareil de l'autre personne
         // depuis ici — seule la valeur en base change, le rappel s'active réellement quand
-        // cette personne rouvre l'app sur SON téléphone (cf. la réconciliation ci-dessus).
+        // cette personne rouvre l'app sur SON téléphone (cf. la réconciliation ci-dessous).
         await updatePartnerPaydayDay(parsed);
         notify(
           'Enregistré',
@@ -164,134 +192,6 @@ export default function PaydayScreen({ navigation }: Props) {
     await sendTestNotification(myReminderBody);
   };
 
-  useEffect(() => {
-    setOverrides({});
-  }, [effectiveOwnerId]);
-
-  // Le salaire utilisé pour la répartition est toujours le revenu net déclaré dans Budget — pas
-  // de champ de saisie ponctuel ici, pour éviter la confusion entre les deux (voir historique :
-  // ça semait le doute sur laquelle des deux valeurs faisait foi).
-  const salary = viewedNetIncome;
-
-  const income = profile && partner ? coupleIncome(profile, partner) : { a: 0, b: 0 };
-  const waterfallResult = useMemo(() => runWaterfall({ income, envelopes }), [income, envelopes]);
-
-  // Part de la personne affichée dans un montant financé "les deux" — proportionnelle aux
-  // revenus, même calcul que prorata_income dans le moteur waterfall.
-  const shareForViewedOwner = useMemo(
-    () => incomeShare(effectiveOwnerId, profile, partner, income),
-    [effectiveOwnerId, profile, partner, income]
-  );
-
-  const actionsForOwner = useMemo(
-    () => paydayActions.filter((a) => a.ownerId === effectiveOwnerId).sort((a, b) => a.priority - b.priority),
-    [paydayActions, effectiveOwnerId]
-  );
-
-  // Résout chaque action stockée en ce qui doit réellement être passé à runPayday — une action
-  // liée à une enveloppe (amount.type === 'envelope') est toujours résolue en un montant concret
-  // ici, jamais transmise telle quelle au moteur (voir le throw dans payday/engine.ts). Formule
-  // partagée avec le calcul "mes virements en attente" ci-dessous (resolveOwnerActions), pour ne
-  // jamais dupliquer un calcul financier.
-  const viewedResolved = useMemo(
-    () => resolveOwnerActions(actionsForOwner, envelopes, waterfallResult, shareForViewedOwner),
-    [actionsForOwner, envelopes, waterfallResult, shareForViewedOwner]
-  );
-
-  const displayActions: DisplayAction[] = useMemo(
-    () =>
-      viewedResolved.map(({ action, envelope, resolvedAmount }) => {
-        const accountLabel = action.accountId
-          ? (accounts.find((a) => a.id === action.accountId)?.label ?? null)
-          : null;
-        const base = {
-          id: action.id,
-          ownerId: action.ownerId,
-          label: action.label,
-          description: action.description,
-          accountLabel,
-          priority: action.priority,
-        };
-        if (action.amount.type !== 'envelope') {
-          return { ...base, amountDescription: describeManualAmount(action.amount), isLinked: false, runtimeAmount: resolvedAmount };
-        }
-        if (!envelope) {
-          return { ...base, amountDescription: 'Enveloppe supprimée', isLinked: true, runtimeAmount: resolvedAmount };
-        }
-        return {
-          ...base,
-          amountDescription: `Suit l'enveloppe ${envelope.emoji} ${envelope.label}`,
-          isLinked: true,
-          runtimeAmount: resolvedAmount,
-        };
-      }),
-    [viewedResolved, accounts]
-  );
-
-  // À partir d'ici : calculs indépendants de la pastille sélectionnée (effectiveOwnerId) — la
-  // bannière de progression combinée et le rappel local portent toujours sur les DEUX personnes
-  // (bannière) ou sur MOI spécifiquement (rappel), jamais sur "qui est actuellement affiché".
-  const checkedIds = useMemo(() => new Set(paydayChecks.map((c) => c.actionId)), [paydayChecks]);
-
-  const myActionIds = useMemo(
-    () => new Set(paydayActions.filter((a) => a.ownerId === profile?.id).map((a) => a.id)),
-    [paydayActions, profile]
-  );
-  const partnerActionIds = useMemo(
-    () => new Set(paydayActions.filter((a) => a.ownerId === partner?.id).map((a) => a.id)),
-    [paydayActions, partner]
-  );
-  const myDoneCount = useMemo(
-    () => [...myActionIds].filter((id) => checkedIds.has(id)).length,
-    [myActionIds, checkedIds]
-  );
-  const partnerDoneCount = useMemo(
-    () => [...partnerActionIds].filter((id) => checkedIds.has(id)).length,
-    [partnerActionIds, checkedIds]
-  );
-
-  // Pipeline de résolution séparé pour MES actions spécifiquement (pas la pastille affichée) —
-  // sert au rappel local, qui doit toujours parler de mes propres virements, même si je suis
-  // en train de regarder le salaire de mon/ma partenaire à l'écran.
-  const myActionsRaw = useMemo(
-    () => paydayActions.filter((a) => a.ownerId === profile?.id),
-    [paydayActions, profile]
-  );
-  const myShare = useMemo(
-    () => incomeShare(profile?.id ?? null, profile, partner, income),
-    [profile, partner, income]
-  );
-  const myResolved = useMemo(
-    () => resolveOwnerActions(myActionsRaw, envelopes, waterfallResult, myShare),
-    [myActionsRaw, envelopes, waterfallResult, myShare]
-  );
-  const myRuntimeActions: PaydayAction[] = useMemo(
-    () =>
-      myResolved.map(({ action, resolvedAmount }) => ({
-        id: action.id,
-        label: action.label,
-        description: action.description,
-        priority: action.priority,
-        amount: resolvedAmount,
-      })),
-    [myResolved]
-  );
-  const myPaydayResult = useMemo(
-    () => runPayday(profile?.netIncome ?? 0, myRuntimeActions),
-    [profile, myRuntimeActions]
-  );
-  const myPendingTransfers = useMemo(
-    () =>
-      myPaydayResult.actionResults
-        .filter((r) => !checkedIds.has(r.actionId))
-        .map((r) => ({
-          label: myActionsRaw.find((a) => a.id === r.actionId)?.label ?? '',
-          formattedAmount: formatAmount(r.amount),
-        })),
-    [myPaydayResult, checkedIds, myActionsRaw]
-  );
-  const myReminderBody = useMemo(() => describeReminderBody(myPendingTransfers), [myPendingTransfers]);
-
   // Reprogramme silencieusement le rappel local si MON jour enregistré a changé — que ce soit
   // moi ou mon/ma partenaire qui l'ait modifié (édition croisée) — seulement si la permission
   // est déjà accordée, sans jamais la demander automatiquement (ça doit toujours venir d'une
@@ -309,69 +209,17 @@ export default function PaydayScreen({ navigation }: Props) {
     }, [profile?.paydayDay, myReminderBody])
   );
 
-  const overridesNumeric = useMemo(() => {
-    const result: Record<string, number> = {};
-    for (const [id, text] of Object.entries(overrides)) {
-      const n = Number(text.replace(',', '.'));
-      if (!Number.isNaN(n)) result[id] = n;
-    }
-    return result;
-  }, [overrides]);
+  const viewedPlan = effectiveOwnerId ? plans[effectiveOwnerId] : undefined;
+  const viewedPerson = effectiveOwnerId === partner?.id ? partner : profile;
+  const ownerName = viewedPerson?.displayName ?? 'Toi';
+  const salaryAccountLabel = accountLabelOf(viewedPerson?.salaryAccountId ?? null);
+  const manualActions = paydayActions
+    .filter((a) => a.ownerId === effectiveOwnerId && a.amount.type !== 'envelope')
+    .sort((a, b) => a.priority - b.priority);
 
-  const runtimeActions: PaydayAction[] = useMemo(
-    () =>
-      displayActions.map((d) => ({
-        id: d.id,
-        label: d.label,
-        description: d.description,
-        priority: d.priority,
-        amount: d.runtimeAmount,
-      })),
-    [displayActions]
-  );
-
-  const result = useMemo(
-    () => runPayday(salary, runtimeActions, overridesNumeric),
-    [salary, runtimeActions, overridesNumeric]
-  );
-
-  const totalRequested = result.actionResults.reduce((sum, r) => sum + r.requestedAmount, 0);
-  const overflow = round2(totalRequested - salary);
-  let summary: { text: string; isOverflow: boolean } | null = null;
-  if (overflow > 0.01) {
-    summary = { text: `${formatAmountWithPct(overflow, salary)} demandés en trop`, isOverflow: true };
-  } else if (result.remainder > 0.01) {
-    summary = { text: `${formatAmountWithPct(result.remainder, salary)} non alloué`, isOverflow: false };
-  }
-
-  // Récap des virements : 100% du salaire de la personne affichée, ventilé par compte. Le compte
-  // d'une action est le sien, sinon celui de l'enveloppe liée (compte cible) — un compte supprimé
-  // entre-temps compte comme "aucun".
-  const ownerName =
-    effectiveOwnerId === partner?.id ? (partner?.displayName ?? 'Partenaire') : (profile?.displayName ?? 'Toi');
-  const salaryAccountId =
-    (effectiveOwnerId === partner?.id ? partner?.salaryAccountId : profile?.salaryAccountId) ?? null;
-  const accountLabelOf = (id: string | null) => accounts.find((a) => a.id === id)?.label ?? null;
-  const transferPlan = useMemo(() => {
-    const knownAccount = (id: string | null) => (id && accounts.some((a) => a.id === id) ? id : null);
-    const inputs = viewedResolved.map(({ action, envelope, resolvedAmount }) => ({
-      actionId: action.id,
-      label: action.label,
-      amount: result.actionResults.find((r) => r.actionId === action.id)?.amount ?? 0,
-      accountId: knownAccount(action.accountId ?? (envelope ? (envelopeAccountIds[envelope.id] ?? null) : null)),
-      isRemainder: resolvedAmount.type === 'remainder',
-    }));
-    return buildTransferPlan(knownAccount(salaryAccountId), inputs, result.remainder);
-  }, [viewedResolved, result, accounts, envelopeAccountIds, salaryAccountId]);
-
-  const handleToggleCheck = (actionId: string) => {
-    togglePaydayCheck(actionId).catch((err) => notify('Erreur', errorMessage(err)));
+  const handleToggleCheck = (ownerId: string, accountId: string) => {
+    toggleTransferCheck(ownerId, accountId).catch((err) => notify('Erreur', errorMessage(err)));
   };
-
-  const totalDone = myDoneCount + partnerDoneCount;
-  const totalActions = myActionIds.size + partnerActionIds.size;
-  const checklistBannerAmount =
-    totalActions > 0 ? `${totalDone}/${totalActions} effectués${totalDone === totalActions ? ' ✓' : ''}` : '—';
 
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
@@ -394,39 +242,39 @@ export default function PaydayScreen({ navigation }: Props) {
         </TouchableOpacity>
       </View>
 
-      {totalActions > 0 && (
+      {totalAll > 0 && (
         <SummaryCard
           label="Virements de ce mois-ci"
-          amount={checklistBannerAmount}
+          amount={bannerAmount}
           breakdown={[
             {
               label: 'Toi',
-              amount: `${myDoneCount}/${myActionIds.size}`,
-              pct: myActionIds.size > 0 ? `${Math.round((myDoneCount / myActionIds.size) * 100)}%` : '0%',
+              amount: `${myDone}/${myTotal}`,
+              pct: myTotal > 0 ? `${Math.round((myDone / myTotal) * 100)}%` : '0%',
             },
             {
               label: partnerLabel,
-              amount: `${partnerDoneCount}/${partnerActionIds.size}`,
-              pct: partnerActionIds.size > 0 ? `${Math.round((partnerDoneCount / partnerActionIds.size) * 100)}%` : '0%',
+              amount: `${partnerDone}/${partnerTotal}`,
+              pct: partnerTotal > 0 ? `${Math.round((partnerDone / partnerTotal) * 100)}%` : '0%',
             },
           ]}
         />
       )}
 
-      {salary > 0 && displayActions.length > 0 && (
+      {viewedPlan && viewedPerson && effectiveOwnerId && (
         <View style={styles.recapCard}>
           <View style={styles.recapHeader}>
             <Landmark size={15} color={colors.primary} />
             <Text style={styles.recapTitle}>Récap des virements</Text>
-            <Text style={styles.recapTotal}>{formatAmount(transferPlan.total)}</Text>
+            <Text style={styles.recapTotal}>{formatAmount(viewedPlan.total)}</Text>
           </View>
-          {accountLabelOf(salaryAccountId) === null && (
+          {salaryAccountLabel === null && (
             <Text style={styles.recapHint}>
-              Compte de versement du salaire non renseigné — choisis-le dans Paramètres pour distinguer ce
-              qui reste sur place de ce qui part.
+              Compte de versement du salaire non renseigné — choisis-le dans Paramètres pour savoir ce qui reste
+              sur place.
             </Text>
           )}
-          {transferPlan.lines.map((line) => {
+          {viewedPlan.lines.map((line) => {
             const account = accountLabelOf(line.accountId);
             const amountText = formatAmount(line.amount);
             const text =
@@ -437,22 +285,62 @@ export default function PaydayScreen({ navigation }: Props) {
                     ? `${ownerName} verse tout le reste (${amountText}) sur ${account}`
                     : `${ownerName} vire ${amountText} vers ${account}`
                   : `${amountText} sans compte cible`;
+            const checkable = line.kind === 'transfer' && line.accountId !== null;
+            const checked = checkable && isChecked(effectiveOwnerId, line.accountId);
             return (
               <View key={`${line.kind}-${line.accountId}`} style={styles.recapRow}>
-                <ArrowRight size={14} color={line.kind === 'no_account' ? colors.warning : ink(0.4)} />
+                {checkable ? (
+                  <TouchableOpacity
+                    onPress={() => handleToggleCheck(effectiveOwnerId, line.accountId as string)}
+                    hitSlop={8}
+                    style={styles.checkZone}
+                  >
+                    {checked ? (
+                      <CheckCircle2 size={22} color={colors.primary} />
+                    ) : (
+                      <Circle size={22} color={ink(0.3)} />
+                    )}
+                  </TouchableOpacity>
+                ) : (
+                  <View style={styles.checkZone}>
+                    <ArrowRight size={14} color={line.kind === 'no_account' ? colors.warning : ink(0.4)} />
+                  </View>
+                )}
                 <View style={styles.recapRowText}>
                   <Text style={line.kind === 'no_account' ? styles.recapLineWarn : styles.recapLine}>{text}</Text>
-                  <Text style={styles.recapLabels} numberOfLines={2}>
+                  <Text style={styles.recapLabels} numberOfLines={3}>
                     {line.labels.join(' · ')}
                   </Text>
                 </View>
               </View>
             );
           })}
-          {transferPlan.unallocated > 0.01 && (
-            <View style={styles.recapRow}>
+          {viewedPlan.lines.length === 0 && !loading && (
+            <Text style={styles.recapHint}>
+              Rien à répartir pour l'instant — renseigne le « Financée par » et le compte cible de tes enveloppes
+              dans Budget.
+            </Text>
+          )}
+          {viewedPlan.unallocated > 0.01 && (
+            <View style={styles.warnRow}>
               <TriangleAlert size={14} color={colors.warning} />
-              <Text style={styles.recapLineWarn}>{formatAmount(transferPlan.unallocated)} non réparti</Text>
+              <Text style={styles.recapLineWarn}>{formatAmount(viewedPlan.unallocated)} non réparti</Text>
+            </View>
+          )}
+          {viewedPlan.overflow > 0.01 && (
+            <View style={styles.warnRow}>
+              <TriangleAlert size={14} color={colors.danger} />
+              <Text style={styles.recapLineDanger}>
+                {formatAmount(viewedPlan.overflow)} de virements en trop par rapport au salaire
+              </Text>
+            </View>
+          )}
+          {viewedPlan.unfunded > 0.01 && (
+            <View style={styles.warnRow}>
+              <TriangleAlert size={14} color={colors.warning} />
+              <Text style={styles.recapLabels}>
+                {formatAmount(viewedPlan.unfunded)} d'enveloppes (Budget) sans « Financée par » — absents du récap.
+              </Text>
             </View>
           )}
         </View>
@@ -509,76 +397,44 @@ export default function PaydayScreen({ navigation }: Props) {
         </View>
       )}
 
-      {summary && (
-        <View style={styles.summaryRow}>
-          {summary.isOverflow && <TriangleAlert size={13} color={colors.danger} />}
-          <Text style={summary.isOverflow ? styles.overflow : styles.remaining}>{summary.text}</Text>
-        </View>
-      )}
-
-      {displayActions.length === 0 && !loading && (
-        <Text style={styles.empty}>Aucune action pour l'instant.</Text>
-      )}
-
-      {displayActions.map((action) => {
-        const computed = result.actionResults.find((r) => r.actionId === action.id)?.amount ?? 0;
-        const displayText = overrides[action.id] ?? String(computed);
-        return (
-          <View key={action.id} style={styles.row}>
-            <TouchableOpacity
-              style={styles.checkZone}
-              onPress={() => handleToggleCheck(action.id)}
-              hitSlop={8}
-            >
-              {checkedIds.has(action.id) ? (
-                <CheckCircle2 size={22} color={colors.primary} />
-              ) : (
-                <Circle size={22} color={ink(0.3)} />
-              )}
-            </TouchableOpacity>
-
-            <View style={styles.rowText}>
-              <Text style={styles.rowLabel} numberOfLines={1}>
-                {action.label}
-              </Text>
-              <Text style={styles.rowDescription}>
-                {action.accountLabel ? `${action.amountDescription} · ${action.accountLabel}` : action.amountDescription}
-              </Text>
-              {action.description !== '' && (
-                <Text style={styles.rowNote} numberOfLines={2}>
-                  {action.description}
-                </Text>
-              )}
-            </View>
-
-            {action.isLinked ? (
-              <Text style={styles.amountReadOnly}>{computed}</Text>
-            ) : (
-              <TextInput
-                style={styles.amountInput}
-                keyboardType="decimal-pad"
-                value={displayText}
-                onChangeText={(text) => setOverrides((prev) => ({ ...prev, [action.id]: text }))}
-              />
-            )}
-
-            <TouchableOpacity
-              style={styles.editZone}
-              onPress={() =>
-                navigation.navigate('PaydayActionForm', { actionId: action.id, ownerId: action.ownerId })
-              }
-              hitSlop={8}
-            >
-              <Pencil size={16} color={ink(0.45)} />
-            </TouchableOpacity>
+      {/* Virements hors enveloppes (épargne perso, prime...) — repliés : ce n'est plus le coeur de
+          l'écran, le récap part des enveloppes de Budget. */}
+      <View style={styles.dayCard}>
+        <TouchableOpacity style={styles.dayHeader} onPress={() => setManualExpanded((v) => !v)} activeOpacity={0.7}>
+          <Pencil size={14} color={ink(0.45)} />
+          <Text style={styles.daySummary} numberOfLines={1}>
+            Virements manuels ({manualActions.length})
+          </Text>
+          {manualExpanded ? <ChevronUp size={16} color={ink(0.4)} /> : <ChevronDown size={16} color={ink(0.4)} />}
+        </TouchableOpacity>
+        {manualExpanded && (
+          <View style={styles.dayContent}>
+            {manualActions.map((action) => (
+              <TouchableOpacity
+                key={action.id}
+                style={styles.manualRow}
+                onPress={() =>
+                  navigation.navigate('PaydayActionForm', { actionId: action.id, ownerId: action.ownerId })
+                }
+              >
+                <View style={styles.recapRowText}>
+                  <Text style={styles.recapLine}>{action.label}</Text>
+                  <Text style={styles.recapLabels}>
+                    {describeManualAmount(action.amount)}
+                    {action.accountId ? ` · ${accountLabelOf(action.accountId) ?? 'compte supprimé'}` : ''}
+                  </Text>
+                </View>
+                <Pencil size={16} color={ink(0.45)} />
+              </TouchableOpacity>
+            ))}
+            <Button
+              title="+ Ajouter un virement manuel"
+              onPress={() => effectiveOwnerId && navigation.navigate('PaydayActionForm', { ownerId: effectiveOwnerId })}
+              compact
+            />
           </View>
-        );
-      })}
-
-      <Button
-        title="+ Ajouter une action"
-        onPress={() => effectiveOwnerId && navigation.navigate('PaydayActionForm', { ownerId: effectiveOwnerId })}
-      />
+        )}
+      </View>
     </ScrollView>
   );
 }
@@ -597,6 +453,16 @@ const styles = StyleSheet.create({
   pillSelected: { backgroundColor: colors.primary },
   pillText: { fontFamily: fonts.semiBold, fontSize: 12.5, color: ink(0.55) },
   pillTextSelected: { color: '#fff', fontFamily: fonts.bold },
+  // Repliées par défaut (juste un résumé + chevron) — config rarement consultée, elle ne doit
+  // pas peser visuellement au milieu de l'écran.
+  dayCard: { borderRadius: 14, backgroundColor: colors.section },
+  dayHeader: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 10, paddingHorizontal: 12 },
+  daySummary: { flex: 1, fontFamily: fonts.semiBold, fontSize: 12.5, color: ink(0.55) },
+  dayContent: { paddingHorizontal: 12, paddingBottom: 12, gap: 12 },
+  fieldRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  fieldLabel: { fontFamily: fonts.semiBold, fontSize: 12.5, color: ink(0.6) },
+  stepperRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  bellButton: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
   recapCard: { borderRadius: 14, backgroundColor: colors.section, padding: 14, gap: 10 },
   recapHeader: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   recapTitle: { flex: 1, fontFamily: fonts.bold, fontSize: 13.5, color: colors.ink },
@@ -606,48 +472,9 @@ const styles = StyleSheet.create({
   recapRowText: { flex: 1 },
   recapLine: { fontFamily: fonts.semiBold, fontSize: 13, color: colors.ink },
   recapLineWarn: { fontFamily: fonts.semiBold, fontSize: 13, color: colors.warning },
-  recapLabels: { fontFamily: fonts.medium, fontSize: 11, color: ink(0.5), marginTop: 1 },
-  // Repliée par défaut (juste un résumé + chevron) — la config du jour de versement se consulte
-  // rarement, elle ne doit pas peser visuellement au milieu de l'écran comme avant.
-  dayCard: { borderRadius: 14, backgroundColor: colors.section },
-  dayHeader: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 10, paddingHorizontal: 12 },
-  daySummary: { flex: 1, fontFamily: fonts.semiBold, fontSize: 12.5, color: ink(0.55) },
-  dayContent: { paddingHorizontal: 12, paddingBottom: 12, gap: 12 },
-  fieldRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  fieldLabel: { fontFamily: fonts.semiBold, fontSize: 12.5, color: ink(0.6) },
-  stepperRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  bellButton: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
-  summaryRow: { flexDirection: 'row', alignItems: 'center', gap: 5 },
-  remaining: { fontFamily: fonts.semiBold, fontSize: 12.5, color: colors.warning },
-  overflow: { fontFamily: fonts.bold, fontSize: 12.5, color: colors.danger },
-  empty: { fontFamily: fonts.medium, textAlign: 'center', color: ink(0.4), marginTop: 32 },
-  row: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    paddingVertical: 10,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: colors.borderSubtle,
-  },
-  checkZone: { width: 32, height: 44, alignItems: 'center', justifyContent: 'center' },
-  rowText: { flex: 1 },
-  rowLabel: { fontFamily: fonts.bold, fontSize: 14, color: colors.ink },
-  rowDescription: { fontFamily: fonts.medium, fontSize: 11.5, color: ink(0.5), marginTop: 2 },
-  rowNote: { fontFamily: fonts.medium, fontSize: 11.5, color: ink(0.55), fontStyle: 'italic', marginTop: 2 },
-  amountInput: {
-    borderWidth: 1.5,
-    borderColor: colors.borderInput,
-    borderRadius: 10,
-    backgroundColor: colors.surface,
-    padding: 8,
-    fontFamily: fonts.semiBold,
-    fontSize: 15,
-    width: 90,
-    textAlign: 'right',
-    color: colors.ink,
-  },
-  // Montant dérivé d'une enveloppe : pas de bordure de champ de saisie, pour signaler
-  // visuellement que ce n'est pas éditable ici (ça se change depuis l'écran Budget).
-  amountReadOnly: { fontFamily: fonts.semiBold, fontSize: 15, width: 90, textAlign: 'right', color: colors.ink },
-  editZone: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  recapLineDanger: { fontFamily: fonts.bold, fontSize: 13, color: colors.danger },
+  recapLabels: { fontFamily: fonts.medium, fontSize: 11, color: ink(0.5), marginTop: 1, flexShrink: 1 },
+  warnRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  checkZone: { width: 28, minHeight: 24, alignItems: 'center', justifyContent: 'center' },
+  manualRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 6 },
 });

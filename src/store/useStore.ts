@@ -3,7 +3,7 @@ import { supabase } from '@/lib/supabase';
 import type { Amount, Envelope, EnvelopeGoal } from '@/core/waterfall/types';
 import { findSiblings } from '@/core/waterfall/tree';
 import { runWaterfall } from '@/core/waterfall/engine';
-import type { PaydayAction, PaydayAmount, PaydayCheck } from '@/core/payday/types';
+import type { PaydayAction, PaydayAmount } from '@/core/payday/types';
 import type { Subscription, SubscriptionFrequency } from '@/core/subscriptions/types';
 import type { Account } from '@/core/accounts/types';
 import type { BudgetSnapshot } from '@/core/history/types';
@@ -19,6 +19,15 @@ export type PaydayActionRow = PaydayAction & { ownerId: string; accountId: strin
 // envelopeId est une FK vers une autre table (envelopes) — même principe que accountId sur
 // PaydayActionRow : bolted-on ici, jamais dans le type pur Subscription (src/core/subscriptions
 // n'a aucun usage de savoir à quelle enveloppe un abonnement est lié).
+// Une coche de virement pour le mois `period` : une ligne du récap de Répartition (une personne +
+// un compte de destination). La présence de la ligne EST l'état "coché" — jamais un update.
+export interface TransferCheck {
+  id: string;
+  ownerId: string;
+  accountId: string;
+  period: string; // 'YYYY-MM-01'
+}
+
 export type SubscriptionRow = Subscription & { envelopeId: string | null };
 
 // ownerId référence profiles — même principe que PaydayActionRow/SubscriptionRow : bolted-on
@@ -55,7 +64,7 @@ interface StoreState {
   subscriptions: SubscriptionRow[];
   accounts: AccountRow[];
   history: BudgetSnapshot[];
-  paydayChecks: PaydayCheck[];
+  transferChecks: TransferCheck[];
   error: string | null;
 
   init: () => void;
@@ -157,8 +166,8 @@ interface StoreState {
   loadHistory: () => Promise<void>;
   closeCurrentMonth: () => Promise<void>;
   deleteSnapshot: (id: string) => Promise<void>;
-  loadPaydayChecks: () => Promise<void>;
-  togglePaydayCheck: (actionId: string) => Promise<void>;
+  loadTransferChecks: () => Promise<void>;
+  toggleTransferCheck: (ownerId: string, accountId: string) => Promise<void>;
 }
 
 const INVITE_CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -186,7 +195,7 @@ export const useStore = create<StoreState>((set, get) => ({
   subscriptions: [],
   accounts: [],
   history: [],
-  paydayChecks: [],
+  transferChecks: [],
   error: null,
 
   init: () => {
@@ -202,7 +211,7 @@ export const useStore = create<StoreState>((set, get) => ({
           subscriptions: [],
           accounts: [],
           history: [],
-          paydayChecks: [],
+          transferChecks: [],
         });
         return;
       }
@@ -445,11 +454,6 @@ export const useStore = create<StoreState>((set, get) => ({
     if (error) throw error;
 
     await get().loadEnvelopes(input.period);
-    // Une enveloppe créée pour un mois non courant ne doit jamais toucher payday_actions (le
-    // Payday Flow reste épinglé sur le vrai mois courant — voir CLAUDE.md).
-    if (input.period === currentPeriod()) {
-      await syncPaydayActionsForEnvelope(data.id, input.fundedBy, input.label, input.emoji, get);
-    }
   },
 
   updateEnvelope: async (id, input) => {
@@ -470,9 +474,6 @@ export const useStore = create<StoreState>((set, get) => ({
     if (error) throw error;
 
     await get().loadEnvelopes(input.period);
-    if (input.period === currentPeriod()) {
-      await syncPaydayActionsForEnvelope(id, input.fundedBy, input.label, input.emoji, get);
-    }
   },
 
   deleteEnvelope: async (id, period) => {
@@ -605,10 +606,6 @@ export const useStore = create<StoreState>((set, get) => ({
     if (error) throw error;
 
     await get().loadPaydayActions();
-    // La cascade DB supprime déjà les payday_checks de cette action, mais le cache local
-    // paydayChecks doit être resynchronisé pour ne pas garder une ligne fantôme jusqu'au
-    // prochain focus.
-    await get().loadPaydayChecks();
   },
 
   reorderPaydayActionTo: async (id, targetIndex) => {
@@ -818,57 +815,54 @@ export const useStore = create<StoreState>((set, get) => ({
     await get().loadHistory();
   },
 
-  // Contrairement aux autres domaines, scope aussi sur `period` (mois courant) et pas tout
-  // l'historique du couple — la v1 de la checklist n'affiche/n'interagit qu'avec le mois en
-  // cours (voir HistoryScreen pour un futur écran de consultation du passé si le besoin se
-  // confirme).
-  loadPaydayChecks: async () => {
+  // Scope sur `period` (mois courant) et pas tout l'historique du couple — la checklist
+  // n'affiche/n'interagit qu'avec le mois en cours.
+  loadTransferChecks: async () => {
     const { couple } = get();
     if (!couple) return;
 
     const { data, error } = await supabase
-      .from('payday_checks')
-      .select('id, action_id, period')
+      .from('transfer_checks')
+      .select('id, owner_id, account_id, period')
       .eq('couple_id', couple.id)
       .eq('period', currentPeriod());
     if (error) throw error;
 
-    const paydayChecks: PaydayCheck[] = (data ?? []).map((row) => ({
-      id: row.id,
-      actionId: row.action_id,
-      period: row.period,
-    }));
-
-    set({ paydayChecks });
+    set({
+      transferChecks: (data ?? []).map((row) => ({
+        id: row.id,
+        ownerId: row.owner_id,
+        accountId: row.account_id,
+        period: row.period,
+      })),
+    });
   },
 
   // Cocher/décocher est modélisé par la présence de la ligne (insert/delete), jamais un update —
   // voir le commentaire de la policy RLS dans supabase/migration.sql.
-  togglePaydayCheck: async (actionId) => {
-    const { couple, paydayChecks } = get();
+  toggleTransferCheck: async (ownerId, accountId) => {
+    const { couple, transferChecks } = get();
     if (!couple) throw new Error('Aucun couple actif.');
 
     const period = currentPeriod();
-    const existing = paydayChecks.find((c) => c.actionId === actionId && c.period === period);
+    const existing = transferChecks.find(
+      (c) => c.ownerId === ownerId && c.accountId === accountId && c.period === period
+    );
 
     if (existing) {
-      const { error } = await supabase.from('payday_checks').delete().eq('id', existing.id);
+      const { error } = await supabase.from('transfer_checks').delete().eq('id', existing.id);
       if (error) throw error;
     } else {
       const { error } = await supabase
-        .from('payday_checks')
-        .insert({ couple_id: couple.id, action_id: actionId, period });
+        .from('transfer_checks')
+        .insert({ couple_id: couple.id, owner_id: ownerId, account_id: accountId, period });
       if (error) throw error;
     }
 
-    await get().loadPaydayChecks();
+    await get().loadTransferChecks();
   },
 }));
 
-/** Réconcilie les payday_actions "référence vivante" (amount.type === 'envelope') d'une
- * enveloppe avec son `fundedBy` actuel — crée/supprime des lignes selon les personnes
- * attendues, mais ne touche jamais au montant (toujours recalculé à l'affichage, jamais copié
- * ici). Appelée après chaque save d'enveloppe (create/update) dans useStore.ts. */
 // Cherche le mois antérieur le plus récent qui a des enveloppes et recrée toute sa structure
 // (récursive, tous niveaux) dans `period` avec de nouveaux id — jamais de partage d'id entre
 // mois, chaque mois reste ensuite indépendant et librement modifiable comme n'importe quel autre.
@@ -1006,61 +1000,6 @@ async function relinkOrphanedEnvelopeRefs(
   const failed = results.find((r) => r.error);
   if (failed?.error) throw failed.error;
   return updates.length > 0;
-}
-
-async function syncPaydayActionsForEnvelope(
-  envelopeId: string,
-  fundedBy: 'A' | 'B' | 'both' | null,
-  label: string,
-  emoji: string,
-  get: () => StoreState
-) {
-  const { profile, partner, couple } = get();
-  if (!profile || !partner || !couple) return;
-
-  // Repart d'un état payday_actions frais : l'utilisateur n'a peut-être jamais ouvert l'onglet
-  // Salaire cette session, un état local vide ferait croire à tort qu'aucune action n'existe.
-  await get().loadPaydayActions();
-  const { paydayActions } = get();
-
-  const { personA, personB } = orderCouple(profile, partner);
-  const expectedOwnerIds =
-    fundedBy === 'A'
-      ? [personA.id]
-      : fundedBy === 'B'
-        ? [personB.id]
-        : fundedBy === 'both'
-          ? [personA.id, personB.id]
-          : [];
-
-  const linked = paydayActions.filter(
-    (a) => a.amount.type === 'envelope' && a.amount.envelopeId === envelopeId
-  );
-
-  const toDelete = linked.filter((a) => !expectedOwnerIds.includes(a.ownerId));
-  const existingOwnerIds = new Set(linked.map((a) => a.ownerId));
-  const toCreateOwnerIds = expectedOwnerIds.filter((ownerId) => !existingOwnerIds.has(ownerId));
-
-  await Promise.all([
-    ...toDelete.map((a) => supabase.from('payday_actions').delete().eq('id', a.id)),
-    ...toCreateOwnerIds.map((ownerId) => {
-      const ownerActions = paydayActions.filter((a) => a.ownerId === ownerId);
-      const nextPriority = ownerActions.length > 0 ? Math.max(...ownerActions.map((a) => a.priority)) + 1 : 1;
-      // account_id volontairement omis : une action auto-créée par un lien d'enveloppe démarre
-      // sans compte (NULL par défaut), l'utilisateur en choisit un ensuite depuis le formulaire.
-      return supabase.from('payday_actions').insert({
-        couple_id: couple.id,
-        owner: ownerId,
-        label: `${emoji} ${label}`,
-        priority: nextPriority,
-        amount: { type: 'envelope', envelopeId },
-      });
-    }),
-  ]);
-
-  if (toDelete.length > 0 || toCreateOwnerIds.length > 0) {
-    await get().loadPaydayActions();
-  }
 }
 
 async function loadCoupleData(

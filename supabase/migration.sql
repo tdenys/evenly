@@ -535,3 +535,36 @@ grant execute on function update_partner_salary_account(uuid) to authenticated;
 -- on delete set null comme payday_actions.account_id : supprimer le compte ne bloque rien, l'enveloppe
 -- repasse simplement à "Aucun".
 alter table envelopes add column account_id uuid references accounts(id) on delete set null;
+
+-- ============================================================
+-- V2 — Checklist de virement par compte (remplace payday_checks)
+-- ============================================================
+
+-- Le récap de Répartition part des enveloppes de Budget et regroupe les virements par compte :
+-- une coche porte donc sur (personne, compte de destination) pour le mois, plus sur une action.
+-- Même principe que payday_checks : la présence de la ligne EST l'état coché (pas de policy
+-- update). payday_checks reste en place, simplement plus lue par l'app.
+create table transfer_checks (
+  id uuid primary key default gen_random_uuid(),
+  couple_id uuid not null references couples(id),
+  owner_id uuid not null references profiles(id),
+  account_id uuid not null references accounts(id) on delete cascade,
+  period date not null, -- 1er jour du mois, ex: '2026-07-01'
+  checked_at timestamptz not null default now(),
+  unique (owner_id, account_id, period)
+);
+
+alter table transfer_checks enable row level security;
+
+create policy "select couple transfer_checks" on transfer_checks
+  for select to authenticated using (couple_id = auth_couple_id());
+create policy "insert couple transfer_checks" on transfer_checks
+  for insert to authenticated with check (couple_id = auth_couple_id());
+create policy "delete couple transfer_checks" on transfer_checks
+  for delete to authenticated using (couple_id = auth_couple_id());
+
+grant select, insert, delete on transfer_checks to authenticated;
+
+-- Nettoyage optionnel : les actions "liées à une enveloppe" ne sont plus utilisées (le récap
+-- lit directement les enveloppes). Les supprimer évite des lignes invisibles en base.
+-- delete from payday_actions where amount ->> 'type' = 'envelope';
