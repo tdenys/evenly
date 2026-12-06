@@ -82,7 +82,40 @@ describe('buildOwnerPlan', () => {
       results: [res('commun', 1800)],
       envelopeAccountIds: { commun: 'cC' },
     });
-    expect(plan.lines.find((l) => l.accountId === 'cC')?.isRemainder).toBe(true);
+    const line = plan.lines.find((l) => l.accountId === 'cC');
+    expect(line?.isRemainder).toBe(true);
+    expect(line?.amount).toBe(2900); // tout le salaire : rien d'autre n'est planifié
+  });
+
+  it('une enveloppe "reste" partagée prend le vrai reste de chaque salaire, pas le prorata', () => {
+    // A gagne 2000, B 1000 ; le loyer (1500) n'est payé que par A. Reste couple = 1500.
+    // Au prorata A aurait 1000 et B 500 ; en réalité A a 500 de libre et B 1000.
+    const common = {
+      envelopes: [
+        env('loyer', { fundedBy: 'A' }),
+        env('reste', { fundedBy: 'both', allocation: { type: 'percent_remaining', pct: 100 } }),
+      ],
+      results: [res('loyer', 1500), res('reste', 1500)],
+      envelopeAccountIds: { loyer: 'cL', reste: 'cC' },
+    };
+    const planA = buildOwnerPlan({ ...base, who: 'A', share: 2 / 3, salary: 2000, ...common });
+    const planB = buildOwnerPlan({ ...base, who: 'B', share: 1 / 3, salary: 1000, salaryAccountId: 'cB', ...common });
+    expect(planA.lines.find((l) => l.accountId === 'cC')?.amount).toBe(500);
+    expect(planB.lines.find((l) => l.accountId === 'cC')?.amount).toBe(1000);
+    // 100 % des deux salaires est ventilé, rien ne reste sur "garder"
+    expect(planA.total).toBe(2000);
+    expect(planA.lines.find((l) => l.kind === 'keep')).toBeUndefined();
+    expect(planB.lines.find((l) => l.kind === 'keep')).toBeUndefined();
+  });
+
+  it('une enveloppe "reste" dans un dossier ne touche pas au salaire', () => {
+    const plan = buildOwnerPlan({
+      ...base,
+      envelopes: [env('voyage', { children: [env('autre', { allocation: { type: 'percent_remaining', pct: 100 } })] })],
+      results: [res('voyage', 300, [res('autre', 300)])],
+      envelopeAccountIds: { autre: 'cB' },
+    });
+    expect(plan.lines.find((l) => l.accountId === 'cB')?.amount).toBe(300);
   });
 
   it('sans compte de versement, le reste est non réparti ; un dépassement est signalé', () => {
