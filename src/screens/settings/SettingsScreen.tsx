@@ -1,12 +1,17 @@
 import { useEffect, useState } from 'react';
 import { ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
-import { Trash2 } from 'lucide-react-native';
+import { ChevronRight, Plus } from 'lucide-react-native';
+import type { NativeStackScreenProps } from '@react-navigation/native-stack';
+import type { RootStackParamList } from '@/navigation/RootNavigator';
 import { useStore } from '@/store/useStore';
 import { confirmAction, errorMessage, notify } from '@/lib/alert';
 import { checkAndApplyUpdate, getCurrentUpdateInfo } from '@/lib/updates';
 import { colors, ink, withOpacity } from '@/theme/colors';
 import { fonts } from '@/theme/typography';
+import Chip, { ChipRow } from '@/components/ui/Chip';
 import Button from '@/components/ui/Button';
+
+type Props = NativeStackScreenProps<RootStackParamList, 'Settings'>;
 
 // Couleurs de personne stables (A/B, jamais "moi"/"partenaire") — locales à ce fichier, même
 // précédent que IncomeFormScreen.tsx (la palette globale n'a plus de duo de couleurs par
@@ -114,63 +119,113 @@ function UpdateSection() {
   );
 }
 
-function AccountsSection() {
+function AccountsSection({ navigation }: { navigation: Props['navigation'] }) {
   const accounts = useStore((s) => s.accounts);
+  const profile = useStore((s) => s.profile);
+  const partner = useStore((s) => s.partner);
   const loadAccounts = useStore((s) => s.loadAccounts);
-  const createAccount = useStore((s) => s.createAccount);
-  const deleteAccount = useStore((s) => s.deleteAccount);
-  const [newLabel, setNewLabel] = useState('');
-  const [adding, setAdding] = useState(false);
 
   useEffect(() => {
     void loadAccounts();
   }, [loadAccounts]);
 
-  const handleAdd = async () => {
-    const trimmed = newLabel.trim();
-    if (trimmed === '') return;
-    setAdding(true);
-    try {
-      await createAccount(trimmed);
-      setNewLabel('');
-    } catch (err) {
-      notify('Erreur', errorMessage(err));
-    } finally {
-      setAdding(false);
-    }
-  };
-
-  const handleDelete = (id: string, label: string) => {
-    confirmAction('Supprimer le compte', `Supprimer "${label}" ?`, async () => {
-      try {
-        await deleteAccount(id);
-      } catch (err) {
-        notify('Erreur', errorMessage(err));
-      }
-    });
+  const ownerName = (ownerId: string | null) => {
+    if (ownerId === profile?.id) return 'Moi';
+    if (ownerId === partner?.id) return partner?.displayName;
+    return 'Non assigné';
   };
 
   return (
     <View style={styles.card}>
       {accounts.map((acc) => (
-        <View key={acc.id} style={styles.accountRow}>
-          <Text style={styles.accountLabel} numberOfLines={1}>
-            {acc.label}
-          </Text>
-          <TouchableOpacity onPress={() => handleDelete(acc.id, acc.label)} hitSlop={8}>
-            <Trash2 size={17} color={colors.danger} />
-          </TouchableOpacity>
-        </View>
+        <TouchableOpacity
+          key={acc.id}
+          style={styles.accountRow}
+          onPress={() => navigation.navigate('AccountForm', { accountId: acc.id })}
+        >
+          <View style={styles.accountInfo}>
+            <Text style={styles.accountLabel} numberOfLines={1}>
+              {acc.label}
+            </Text>
+            <Text style={styles.accountMeta} numberOfLines={1}>
+              {ownerName(acc.ownerId)}
+              {acc.description ? ` · ${acc.description}` : ''}
+            </Text>
+          </View>
+          <ChevronRight size={18} color={ink(0.3)} />
+        </TouchableOpacity>
       ))}
-      <View style={styles.accountAddRow}>
-        <TextInput
-          style={[styles.input, styles.accountInput]}
-          placeholder="Ex : Compte commun Fortuneo"
-          value={newLabel}
-          onChangeText={setNewLabel}
-        />
-        <Button title="Ajouter" onPress={() => void handleAdd()} disabled={adding || newLabel.trim() === ''} compact />
+      <Button
+        title="Ajouter un compte"
+        onPress={() => navigation.navigate('AccountForm', undefined)}
+        variant="outline"
+        compact
+        icon={<Plus size={15} color={colors.primary} strokeWidth={2.5} />}
+      />
+    </View>
+  );
+}
+
+function SalaryAccountSection() {
+  const profile = useStore((s) => s.profile);
+  const partner = useStore((s) => s.partner);
+  const accounts = useStore((s) => s.accounts);
+  const updateMySalaryAccount = useStore((s) => s.updateMySalaryAccount);
+  const updatePartnerSalaryAccount = useStore((s) => s.updatePartnerSalaryAccount);
+
+  const handlePick = async (onSave: (accountId: string | null) => Promise<void>, accountId: string | null) => {
+    try {
+      await onSave(accountId);
+    } catch (err) {
+      notify('Erreur', errorMessage(err));
+    }
+  };
+
+  return (
+    <View style={styles.card}>
+      <View style={[styles.cardHeader, { marginBottom: 0 }]}>
+        <View style={[styles.dot, { backgroundColor: PERSON_ACCENTS.A }]} />
+        <Text style={styles.label}>Mon salaire arrive sur</Text>
       </View>
+      <ChipRow>
+        <Chip
+          label="Aucun"
+          selected={profile?.salaryAccountId == null}
+          onPress={() => void handlePick(updateMySalaryAccount, null)}
+        />
+        {accounts.map((acc) => (
+          <Chip
+            key={acc.id}
+            label={acc.label}
+            selected={profile?.salaryAccountId === acc.id}
+            onPress={() => void handlePick(updateMySalaryAccount, acc.id)}
+          />
+        ))}
+      </ChipRow>
+
+      <View style={[styles.cardHeader, { marginBottom: 0 }]}>
+        <View style={[styles.dot, { backgroundColor: PERSON_ACCENTS.B }]} />
+        <Text style={styles.label}>Le salaire de {partner?.displayName ?? 'ton/ta partenaire'} arrive sur</Text>
+      </View>
+      <ChipRow>
+        <Chip
+          label="Aucun"
+          selected={partner?.salaryAccountId == null}
+          onPress={() => void handlePick(updatePartnerSalaryAccount, null)}
+        />
+        {accounts.map((acc) => (
+          <Chip
+            key={acc.id}
+            label={acc.label}
+            selected={partner?.salaryAccountId === acc.id}
+            onPress={() => void handlePick(updatePartnerSalaryAccount, acc.id)}
+          />
+        ))}
+      </ChipRow>
+
+      {accounts.length === 0 && (
+        <Text style={styles.updateStatus}>Ajoute d'abord un compte ci-dessus pour pouvoir le choisir ici.</Text>
+      )}
     </View>
   );
 }
@@ -197,7 +252,7 @@ function SignOutSection() {
   return <Button title="Se déconnecter" onPress={handleSignOut} disabled={signingOut} variant="text-danger" />;
 }
 
-export default function SettingsScreen() {
+export default function SettingsScreen({ navigation }: Props) {
   const profile = useStore((s) => s.profile);
   const partner = useStore((s) => s.partner);
   const updateMyDisplayName = useStore((s) => s.updateMyDisplayName);
@@ -220,7 +275,10 @@ export default function SettingsScreen() {
       />
 
       <SectionLabel text="Comptes" />
-      <AccountsSection />
+      <AccountsSection navigation={navigation} />
+
+      <SectionLabel text="Versement du salaire" />
+      <SalaryAccountSection />
 
       <SectionLabel text="Application" />
       <UpdateSection />
@@ -262,9 +320,9 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: colors.borderSubtle,
   },
-  accountLabel: { fontFamily: fonts.medium, fontSize: 14, color: colors.ink, flex: 1, marginRight: 8 },
-  accountAddRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 4 },
-  accountInput: { flex: 1 },
+  accountInfo: { flex: 1, marginRight: 8, gap: 2 },
+  accountLabel: { fontFamily: fonts.medium, fontSize: 14, color: colors.ink },
+  accountMeta: { fontFamily: fonts.medium, fontSize: 12, color: ink(0.45) },
   cardHeader: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   dot: { width: 8, height: 8, borderRadius: 4 },
   label: { fontFamily: fonts.bold, fontSize: 13, color: ink(0.65) },

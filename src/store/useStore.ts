@@ -21,12 +21,18 @@ export type PaydayActionRow = PaydayAction & { ownerId: string; accountId: strin
 // n'a aucun usage de savoir à quelle enveloppe un abonnement est lié).
 export type SubscriptionRow = Subscription & { envelopeId: string | null };
 
+// ownerId référence profiles — même principe que PaydayActionRow/SubscriptionRow : bolted-on
+// ici, jamais dans le type pur Account (src/core/accounts n'a aucun usage de savoir à qui
+// appartient un compte).
+export type AccountRow = Account & { ownerId: string | null };
+
 export interface Profile {
   id: string;
   displayName: string;
   coupleId: string | null;
   netIncome: number;
   paydayDay: number | null;
+  salaryAccountId: string | null;
 }
 
 export interface Couple {
@@ -44,7 +50,7 @@ interface StoreState {
   envelopes: Envelope[];
   paydayActions: PaydayActionRow[];
   subscriptions: SubscriptionRow[];
-  accounts: Account[];
+  accounts: AccountRow[];
   history: BudgetSnapshot[];
   paydayChecks: PaydayCheck[];
   error: string | null;
@@ -62,6 +68,8 @@ interface StoreState {
   updatePartnerIncome: (netIncome: number) => Promise<void>;
   updateMyPaydayDay: (day: number | null) => Promise<void>;
   updatePartnerPaydayDay: (day: number | null) => Promise<void>;
+  updateMySalaryAccount: (accountId: string | null) => Promise<void>;
+  updatePartnerSalaryAccount: (accountId: string | null) => Promise<void>;
   loadEnvelopes: (period: string) => Promise<void>;
   createEnvelope: (input: {
     label: string;
@@ -135,8 +143,11 @@ interface StoreState {
   ) => Promise<void>;
   deleteSubscription: (id: string) => Promise<void>;
   loadAccounts: () => Promise<void>;
-  createAccount: (label: string) => Promise<void>;
-  updateAccount: (id: string, label: string) => Promise<void>;
+  createAccount: (input: { label: string; description: string | null; ownerId: string }) => Promise<void>;
+  updateAccount: (
+    id: string,
+    input: { label: string; description: string | null; ownerId: string }
+  ) => Promise<void>;
   deleteAccount: (id: string) => Promise<void>;
   loadHistory: () => Promise<void>;
   closeCurrentMonth: () => Promise<void>;
@@ -311,6 +322,26 @@ export const useStore = create<StoreState>((set, get) => ({
     // update_partner_payday_day (voir supabase/migration.sql), la policy RLS "update own
     // profile" n'autorisant que id = auth.uid().
     const { error } = await supabase.rpc('update_partner_payday_day', { p_payday_day: day });
+    if (error) throw error;
+
+    await get().refresh();
+  },
+
+  updateMySalaryAccount: async (accountId: string | null) => {
+    const { profile } = get();
+    if (!profile) throw new Error('Profil introuvable.');
+
+    const { error } = await supabase.from('profiles').update({ salary_account_id: accountId }).eq('id', profile.id);
+    if (error) throw error;
+
+    await get().refresh();
+  },
+
+  updatePartnerSalaryAccount: async (accountId: string | null) => {
+    // Même principe que updatePartnerPaydayDay : passe par le RPC security definer
+    // update_partner_salary_account (voir supabase/migration.sql), la policy RLS "update own
+    // profile" n'autorisant que id = auth.uid().
+    const { error } = await supabase.rpc('update_partner_salary_account', { p_account_id: accountId });
     if (error) throw error;
 
     await get().refresh();
@@ -658,28 +689,41 @@ export const useStore = create<StoreState>((set, get) => ({
 
     const { data, error } = await supabase
       .from('accounts')
-      .select('id, label')
+      .select('id, label, description, owner_id')
       .eq('couple_id', couple.id)
       .order('label', { ascending: true });
     if (error) throw error;
 
-    const accounts: Account[] = (data ?? []).map((row) => ({ id: row.id, label: row.label }));
+    const accounts: AccountRow[] = (data ?? []).map((row) => ({
+      id: row.id,
+      label: row.label,
+      description: row.description,
+      ownerId: row.owner_id,
+    }));
 
     set({ accounts });
   },
 
-  createAccount: async (label) => {
+  createAccount: async (input) => {
     const { couple } = get();
     if (!couple) throw new Error('Aucun couple actif.');
 
-    const { error } = await supabase.from('accounts').insert({ couple_id: couple.id, label });
+    const { error } = await supabase.from('accounts').insert({
+      couple_id: couple.id,
+      label: input.label,
+      description: input.description,
+      owner_id: input.ownerId,
+    });
     if (error) throw error;
 
     await get().loadAccounts();
   },
 
-  updateAccount: async (id, label) => {
-    const { error } = await supabase.from('accounts').update({ label }).eq('id', id);
+  updateAccount: async (id, input) => {
+    const { error } = await supabase
+      .from('accounts')
+      .update({ label: input.label, description: input.description, owner_id: input.ownerId })
+      .eq('id', id);
     if (error) throw error;
 
     await get().loadAccounts();
@@ -688,12 +732,14 @@ export const useStore = create<StoreState>((set, get) => ({
   deleteAccount: async (id) => {
     // La colonne payday_actions.account_id est "on delete set null" côté DB — supprimer un
     // compte ne supprime jamais les actions qui pointaient dessus, elles repassent juste à
-    // "Aucun" (voir supabase/migration.sql).
+    // "Aucun" (voir supabase/migration.sql). profiles.salary_account_id a le même comportement
+    // (voir aussi updateMySalaryAccount) — refresh() en tient compte.
     const { error } = await supabase.from('accounts').delete().eq('id', id);
     if (error) throw error;
 
     await get().loadAccounts();
     await get().loadPaydayActions();
+    await get().refresh();
   },
 
   loadHistory: async () => {
@@ -927,7 +973,7 @@ async function loadCoupleData(
 ) {
   const { data: profileRow, error: profileError } = await supabase
     .from('profiles')
-    .select('id, display_name, couple_id, net_income, payday_day')
+    .select('id, display_name, couple_id, net_income, payday_day, salary_account_id')
     .eq('id', userId)
     .single();
   if (profileError) {
@@ -941,6 +987,7 @@ async function loadCoupleData(
     coupleId: profileRow.couple_id,
     netIncome: Number(profileRow.net_income),
     paydayDay: profileRow.payday_day,
+    salaryAccountId: profileRow.salary_account_id,
   };
 
   if (!profile.coupleId) {
@@ -961,7 +1008,7 @@ async function loadCoupleData(
 
   const { data: partnerRow } = await supabase
     .from('profiles')
-    .select('id, display_name, couple_id, net_income, payday_day')
+    .select('id, display_name, couple_id, net_income, payday_day, salary_account_id')
     .eq('couple_id', couple.id)
     .neq('id', userId)
     .maybeSingle();
@@ -972,6 +1019,7 @@ async function loadCoupleData(
         coupleId: partnerRow.couple_id,
         netIncome: Number(partnerRow.net_income),
         paydayDay: partnerRow.payday_day,
+        salaryAccountId: partnerRow.salary_account_id,
       }
     : null;
 

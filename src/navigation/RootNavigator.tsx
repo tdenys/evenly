@@ -36,6 +36,7 @@ import SubscriptionsScreen from '@/screens/subscriptions/SubscriptionsScreen';
 import SubscriptionFormScreen from '@/screens/subscriptions/SubscriptionFormScreen';
 import HistoryScreen from '@/screens/history/HistoryScreen';
 import SettingsScreen from '@/screens/settings/SettingsScreen';
+import AccountFormScreen from '@/screens/settings/AccountFormScreen';
 import HomeScreen from '@/screens/home/HomeScreen';
 
 export type AuthStackParamList = {
@@ -66,6 +67,7 @@ export type RootStackParamList = {
   PaydayActionForm: { actionId?: string; ownerId: string };
   SubscriptionForm: { subscriptionId?: string };
   Settings: undefined;
+  AccountForm: { accountId?: string } | undefined;
 };
 
 const AuthStack = createNativeStackNavigator<AuthStackParamList>();
@@ -288,6 +290,11 @@ function RootNavigatorStack() {
         name="Settings"
         component={SettingsScreen}
         options={{ presentation: 'modal', headerShown: true, title: 'Paramètres' }}
+      />
+      <RootStack.Screen
+        name="AccountForm"
+        component={AccountFormScreen}
+        options={{ presentation: 'modal', headerShown: true, title: 'Compte' }}
       />
     </RootStack.Navigator>
   );

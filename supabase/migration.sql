@@ -487,3 +487,42 @@ alter table subscriptions add column envelope_id uuid references envelopes(id) o
 -- tout futur insert qui omettrait la colonne (filet de sécurité, jamais utilisé en pratique :
 -- l'app envoie toujours period explicitement).
 alter table envelopes add column period date not null default (date_trunc('month', now()))::date;
+
+-- ============================================================
+-- V2 — Comptes : description + responsable, et compte de versement du salaire
+-- ============================================================
+
+-- Nullable (pas de backfill possible pour les comptes déjà créés) : l'app impose le choix d'un
+-- responsable dans le formulaire pour toute création/édition à partir de maintenant, mais un
+-- compte créé avant cette migration peut rester sans responsable jusqu'à édition manuelle.
+alter table accounts add column description text;
+alter table accounts add column owner_id uuid references profiles(id);
+
+-- Sur quel compte arrive le salaire de la personne — nullable (pas encore renseigné par
+-- défaut), on delete set null comme payday_actions.account_id : supprimer le compte ne doit
+-- jamais empêcher la suppression, juste faire revenir ce profil à "Aucun".
+alter table profiles add column salary_account_id uuid references accounts(id) on delete set null;
+
+-- Même principe que update_partner_payday_day : la policy "update own profile" n'autorise que
+-- id = auth.uid(), donc modifier le compte de versement du/de la partenaire passe par ce RPC
+-- security definer.
+create function update_partner_salary_account(p_account_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_couple_id uuid;
+begin
+  select couple_id into v_couple_id from profiles where id = auth.uid();
+  if v_couple_id is null then
+    raise exception 'not in a couple';
+  end if;
+
+  update profiles set salary_account_id = p_account_id
+  where couple_id = v_couple_id and id <> auth.uid();
+end;
+$$;
+
+grant execute on function update_partner_salary_account(uuid) to authenticated;
