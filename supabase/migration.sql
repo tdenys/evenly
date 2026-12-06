@@ -526,3 +526,12 @@ end;
 $$;
 
 grant execute on function update_partner_salary_account(uuid) to authenticated;
+
+-- ============================================================
+-- V2 — Enveloppes : compte cible (récap des virements de Répartition)
+-- ============================================================
+
+-- Compte bancaire sur lequel l'argent de l'enveloppe doit atterrir. Nullable (pas de backfill),
+-- on delete set null comme payday_actions.account_id : supprimer le compte ne bloque rien, l'enveloppe
+-- repasse simplement à "Aucun".
+alter table envelopes add column account_id uuid references accounts(id) on delete set null;

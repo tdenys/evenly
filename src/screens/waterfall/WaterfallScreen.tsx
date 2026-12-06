@@ -29,6 +29,7 @@ export default function WaterfallScreen({ navigation }: Props) {
   const profile = useStore((s) => s.profile);
   const partner = useStore((s) => s.partner);
   const envelopes = useStore((s) => s.envelopes);
+  const envelopeAccountIds = useStore((s) => s.envelopeAccountIds);
   const loadEnvelopes = useStore((s) => s.loadEnvelopes);
   const refresh = useStore((s) => s.refresh);
   const reorderEnvelopeTo = useStore((s) => s.reorderEnvelopeTo);
@@ -158,6 +159,7 @@ export default function WaterfallScreen({ navigation }: Props) {
       enabled: target.enabled,
       fundedBy: target.fundedBy,
       goal: target.goal,
+      accountId: envelopeAccountIds[id] ?? null,
       period: selectedPeriod,
     }).catch((err) => notify('Erreur', errorMessage(err)));
   };
