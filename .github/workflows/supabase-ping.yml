@@ -1,9 +1,12 @@
 name: Supabase keep-alive
 
-# Le plan Free met le projet en pause après 7 jours d'inactivité : on le sollicite régulièrement.
+# Le plan Free met le projet en pause après inactivité. Un simple ping ne suffit pas : une fois
+# le projet en pause, son hostname ne résout même plus en DNS, donc le ping échoue et ne peut
+# plus jamais le réveiller tout seul. Ce workflow est donc auto-réparant : s'il échoue (signe que
+# le projet est déjà en pause), il appelle l'API de gestion Supabase pour le restaurer.
 on:
   schedule:
-    - cron: '0 8 */3 * *'
+    - cron: '0 8 * * *'
   workflow_dispatch:
 
 jobs:
@@ -11,6 +14,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Ping Supabase
+        id: ping
+        continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
@@ -19,3 +24,18 @@ jobs:
             "$SUPABASE_URL/rest/v1/profiles?select=id&limit=1" \
             -H "apikey: $SUPABASE_ANON_KEY" \
             -H "Authorization: Bearer $SUPABASE_ANON_KEY"
+
+      - name: Restaurer le projet si en pause
+        if: steps.ping.outcome == 'failure'
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+        run: |
+          echo "Le ping a échoué (hostname probablement non résolu) — tentative de restauration."
+          project_ref=$(echo "$SUPABASE_URL" | sed -E 's#https?://##; s#\.supabase\.co.*##')
+          curl --fail --silent --show-error -X POST \
+            "https://api.supabase.com/v1/projects/$project_ref/restore" \
+            -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
+            -H "Content-Type: application/json" \
+            -d '{}'
+          echo "Restauration demandée pour le projet $project_ref (compte ~1-2 min pour redevenir actif)."
